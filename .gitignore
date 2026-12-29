@@ -1,0 +1,13 @@
+# Icarus and Questa outputs
+/work/
+/vsim.wlf
+/transcript
+/modelsim.ini
+*.vvp
+*.vcd
+*.wlf
+
+# Editor and operating system files
+.vscode/*.log
+Thumbs.db
+Desktop.ini
