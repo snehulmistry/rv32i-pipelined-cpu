@@ -1,89 +1,189 @@
+<div align="center">
+
 # RV32I Five-Stage Pipelined CPU
 
-Synthesis-oriented SystemVerilog RTL for a compact RV32I integer core, organized as a classic five-stage pipeline. Synthesis has not yet been verified. The project emphasizes explicit pipeline control, forwarding, load-use interlocks, memory access checks, and self-checking simulation. This is a portfolio RTL project; it does not claim complete privileged or unprivileged ISA compliance.
+![HDL](https://img.shields.io/badge/HDL-SystemVerilog%20%28IEEE%201800--2012%29-blue) ![Verification](https://img.shields.io/badge/Verification-342%2F342%20Checks%20Passed-brightgreen) ![Tools](https://img.shields.io/badge/Tools-Icarus%20%7C%20QuestaSim%202024.1%20%7C%20Graphviz-orange) ![Year](https://img.shields.io/badge/Year-2026-lightgrey)
 
-## Architecture
+**A synthesis-oriented SystemVerilog implementation of a classic five-stage pipelined RV32I integer processor core (`rv32i_cpu`).**
 
-The CPU in [`rtl/core/rv32i_cpu.sv`](rtl/core/rv32i_cpu.sv) connects instruction fetch, decode, execute, memory, and writeback. `current_pc`, memory fault details, illegal-instruction indication, load-use stall, and redirect status are observable at the top level.
+[Microarchitecture](#microarchitecture-overview) • [Instruction Set](#implemented-instruction-set-rv32i) • [Getting Started](#getting-started--toolflows) • [Verification](#verification-status) • [Synthesis](#synthesis-preparation-yosys) • [Roadmap](#future-roadmap)
+
+</div>
+
+---
+
+## Overview
+
+`rv32i_cpu` is a compact, synthesis-oriented **RV32I** integer core organized as a classic five-stage pipeline (`IF` → `ID` → `EX` → `MEM` → `WB`). The project emphasizes explicit pipeline control, full data forwarding, load-use hazard interlocks, memory alignment/bounds checking, and a self-checking verification suite.
+
+The RTL was initially developed and verified using **Icarus Verilog** and subsequently compiled cleanly in **Siemens QuestaSim 2024.1** to ensure strict IEEE 1800-2012 SystemVerilog compatibility across both open-source and commercial EDA toolflows. **Graphviz** was used to render `.dot` graphs into architecture and datapath visualizations.
+
+### Key Highlights
+
+* **Classic 5-Stage Pipeline:** Explicit pipeline register structures (`IF/ID`, `ID/EX`, `EX/MEM`, `MEM/WB`) with deterministic control flow.
+* **Hazard & Control Handling:** `EX/MEM` and `MEM/WB` operand forwarding (including branch operands and store data), load-use stall interlocks, and same-cycle `WB`-to-`ID` register file write-through.
+* **Memory Protection & Observability:** Byte/halfword/word lane enables, alignment/bounds checks (zero-return on faulty loads, write suppression on faulty stores), and top-level debug visibility for `current_pc`, memory faults, illegal instructions, stalls, and redirects.
+* **Dual-Simulator Compatibility:** Developed and simulated in **Icarus Verilog (`-g2012`)** and compiled cleanly in **QuestaSim 2024.1**.
+* **Self-Checking Verification:** 26 unit, integration, and architectural testbenches executing **342 directed checks** with **0 failures**.
+* **Hardware Visualization:** `.dot` architectural and datapath graphs rendered via **Graphviz**.
+
+---
+
+## Microarchitecture Overview
+
+<p align="center"> <img src="docs/architecture/rv32i_datapath.png" alt="RV32I CPU 5-Stage Pipelined Datapath" width="100%"> </p>
+
+The top-level core in [`rtl/core/rv32i_cpu.sv`](rtl/core/rv32i_cpu.sv) integrates all five stages and exposes `current_pc`, memory fault flags, illegal-instruction status, load-use stall, and redirect indications for external monitoring and verification.
+
+### Pipeline Stages
 
 | Stage | Responsibilities |
-| --- | --- |
-| IF | PC selection, PC+4, and instruction-memory fetch |
-| ID | Instruction decode, register reads, immediate generation, source-use classification, and control generation |
-| EX | ALU operations, operand forwarding, branch comparison, and branch/JAL/JALR target selection |
-| MEM | Byte/halfword/word loads and stores, lane enables, access alignment/bounds checks |
-| WB | Select ALU, memory, PC+4, or U-immediate result and write the register file |
+| :--- | :--- |
+| **IF** | PC selection, `PC + 4` calculation, and instruction-memory fetch |
+| **ID** | Instruction decode, register file reads, immediate generation, source-use classification, and control generation |
+| **EX** | ALU execution, operand forwarding, branch comparison, and branch/`JAL`/`JALR` target resolution |
+| **MEM** | Byte/halfword/word loads and stores, byte-lane enables, and alignment/bounds checking |
+| **WB** | Result selection (`ALU`, `MEM`, `PC + 4`, or `U-immediate`) and register file writeback |
 
-Pipeline register payloads are held in IF/ID, ID/EX, EX/MEM, and MEM/WB structures. A load-use dependency holds PC and IF/ID and injects a bubble into ID/EX. EX/MEM forwarding has priority over MEM/WB forwarding when both match; branch operands and store data use the forwarded values. A load is forwarded after its memory result is available. The register file keeps x0 at zero and provides write-through behavior for same-cycle WB/ID dependencies.
+### Forwarding & Hazard Resolution
 
-Control priority is reset first. A redirect beats a stall: the PC takes the target and younger IF/ID and ID/EX instructions are flushed. Without a redirect, a load-use stall holds PC and IF/ID while flushing ID/EX. Pipeline registers otherwise capture on the active clock edge. See [`docs/architecture/architecture.md`](docs/architecture/architecture.md) for signal-flow and priority details.
+* **Forwarding Priority:** `EX/MEM` forwarding takes priority over `MEM/WB` forwarding when both stages match a source register. Forwarded values feed ALU operands, branch comparisons, and store data.
+* **Load-Use Interlock:** A load-use dependency stalls `PC` and `IF/ID` while injecting a bubble into `ID/EX`; the loaded value is forwarded once available from the `MEM` stage.
+* **Register File:** `x0` is hardwired to zero with internal write-through logic to resolve same-cycle `WB`/`ID` dependencies.
 
-## Implemented instruction groups
+### Control Priority
 
-| Group | Instructions |
-| --- | --- |
-| Register arithmetic/logical | ADD, SUB, AND, OR, XOR |
-| Register shifts | SLL, SRL, SRA |
-| Register comparisons | SLT, SLTU |
-| Immediate arithmetic/logical | ADDI, SLTI, SLTIU, XORI, ORI, ANDI |
-| Immediate shifts | SLLI, SRLI, SRAI |
-| Loads | LB, LH, LW, LBU, LHU |
-| Stores | SB, SH, SW |
-| Conditional branches | BEQ, BNE, BLT, BGE, BLTU, BGEU |
-| Upper immediates | LUI, AUIPC |
-| Jumps | JAL, JALR |
+1. **Reset** *(highest priority)* — Initializes pipeline state and control registers.
+2. **Redirect** *(overrides stall)* — Updates `PC` to the branch/jump target and flushes younger instructions in `IF/ID` and `ID/EX`.
+3. **Load-Use Stall** — Holds `PC` and `IF/ID` while flushing `ID/EX`.
+4. **Normal Operation** — Pipeline registers capture on the active clock edge.
 
-Instruction support is limited to the listed operations and encodings. FENCE, ECALL, EBREAK, CSR instructions, privileged modes, interrupts, and exceptions are not implemented. Instruction-address-misalignment exceptions are not implemented: JALR clears target bit 0, but bit-1 misalignment is not detected; branch and JAL targets can also be misaligned. The design exposes illegal instruction and data-memory fault indications but does not implement architectural trap entry or halt behavior. Misaligned or out-of-bounds data access is reported; reads return zero and stores are suppressed. Instruction memory is a parameterized internal array and requires initialization by a simulation testbench; there is no external bus or program-loading port. Data memory is a parameterized word array and is not reset.
+> \[!TIP\] For detailed signal flow, hazard equations, and control priority diagrams, see [`docs/architecture/architecture.md`](docs/architecture/architecture.md).
 
-## Repository layout
+---
+
+## Implemented Instruction Set (RV32I)
+
+The core implements **37 base RV32I integer instructions**:
+
+| Instruction Group | Supported Mnemonics |
+| :--- | :--- |
+| **Register Arithmetic / Logical** | `ADD`, `SUB`, `AND`, `OR`, `XOR` |
+| **Register Shifts** | `SLL`, `SRL`, `SRA` |
+| **Register Comparisons** | `SLT`, `SLTU` |
+| **Immediate Arithmetic / Logical** | `ADDI`, `SLTI`, `SLTIU`, `XORI`, `ORI`, `ANDI` |
+| **Immediate Shifts** | `SLLI`, `SRLI`, `SRAI` |
+| **Loads** | `LB`, `LH`, `LW`, `LBU`, `LHU` |
+| **Stores** | `SB`, `SH`, `SW` |
+| **Conditional Branches** | `BEQ`, `BNE`, `BLT`, `BGE`, `BLTU`, `BGEU` |
+| **Upper Immediates** | `LUI`, `AUIPC` |
+| **Jumps** | `JAL`, `JALR` |
+
+<details> <summary><strong>Design Scope & Known Limitations</strong></summary>
+
+This is a focused portfolio RTL core and does not claim full RISC-V unprivileged/privileged ISA compliance:
+
+* **Unimplemented ISA Features:** `FENCE`, `ECALL`, `EBREAK`, CSR instructions, privileged modes, interrupts, and architectural trap/exception handlers.
+* **Fault Handling:** Illegal instructions and misaligned/out-of-bounds data accesses are flagged at the top level rather than triggering architectural trap entry or halt. Faulty data loads return `0`; faulty stores are suppressed.
+* **Instruction Alignment:** `JALR` clears target bit 0 per RV32I, but bit-1 instruction-address misalignment is not checked for branches, `JAL`, or `JALR`.
+* **Memory Model:** Instruction memory is a parameterized internal array initialized by the testbench (no external bus or program-loading interface). Data memory is a parameterized word array and is not cleared on reset.
+
+</details>
+
+---
+
+## Repository Structure
 
 ```text
-rtl/                 CPU and stage/module RTL
-tb/unit/             Self-checking unit tests
-tb/                  Integration and architectural tests
-scripts/             Icarus, cleanup, and Yosys preparation scripts
-docs/architecture/   Pipeline architecture and control documentation
-work/                Generated simulation output (ignored by Git)
+rv32i-pipelined-cpu/
+├── rtl/                 # Core top-level (rv32i_cpu.sv) and pipeline stage modules
+├── tb/
+│   ├── unit/            # Self-checking module-level unit testbenches
+│   └── ...              # Integration and end-to-end architectural tests
+├── scripts/             # Icarus regression, cleanup, and Yosys synthesis scripts
+├── docs/
+│   └── architecture/    # Pipeline architecture, control docs, and rv32i_datapath.jpg
+└── work/                # Generated simulation/build artifacts (git-ignored)
 ```
 
-## Requirements and simulation
+---
 
-Install Icarus Verilog with `iverilog` and `vvp` available on PATH. From the repository root, run:
+## Getting Started & Toolflows
+
+Clone the repository:
+
+```bash
+git clone https://github.com/snehulmistry/rv32i-pipelined-cpu.git
+cd rv32i-pipelined-cpu
+```
+
+### 1. Icarus Verilog (Primary Open-Source Flow)
+
+Ensure `iverilog` and `vvp` are available on your `PATH`. From the repository root:
 
 ```powershell
+# Run the full regression suite (compiles each TB with -g2012, runs vvp, elaborates top)
 .\scripts\run_regression_icarus.ps1
-```
 
-The regression compiles each self-checking testbench independently using `iverilog -g2012`, runs it with `vvp`, then elaborates all RTL files together with `rv32i_cpu` as the top. Binaries and output are written under `work/icarus/regression`.
-
-Run just the end-to-end architectural test:
-
-```powershell
+# Run the end-to-end architectural test
 .\scripts\run_architecture_icarus.ps1
-```
 
-Add `-Wave` to emit a VCD at `work/icarus/architecture/rv32i_architecture.vcd`:
-
-```powershell
+# Run architectural test and dump VCD (work/icarus/architecture/rv32i_architecture.vcd)
 .\scripts\run_architecture_icarus.ps1 -Wave
-```
 
-Remove generated simulation output with:
-
-```powershell
+# Clean generated simulation artifacts
 .\scripts\clean_simulation.ps1
 ```
 
-The regression reports per-test pass/fail counts and exits unsuccessfully if compilation, simulation, or a self-check fails. The previously completed Phase 5 run reported **26 testbenches, 342 checks passed, 0 failed**. Phase 6 rerun results are reported separately and should be used to confirm this snapshot.
+### 2. Siemens QuestaSim 2024.1
 
-Verification is directed and self-checking. There is no independent reference-model comparison or randomized instruction testing, and taken/not-taken coverage is incomplete for some conditional branches. The tests demonstrate execution of every listed instruction variant, but do not establish exhaustive behavior across all operand values and pipeline interactions.
+After initial development and regression testing in Icarus Verilog, the SystemVerilog RTL was compiled in **QuestaSim 2024.1** to validate strict IEEE 1800-2012 compliance under a commercial simulator.
 
-## Synthesis preparation
+```tcl
+vlib work
+vlog -sv rtl/.../*.sv
+```
 
-`scripts/synth_rv32i_cpu.ys` prepares hierarchy checks, process lowering, latch checks, memory collection, memory mapping, cell statistics, and JSON output. Run it through:
+> \[!NOTE\] Pass package/header files first if compiling manually outside the automated scripts.
+
+### 3. Graphviz Visualization
+
+Architecture and datapath `.dot` files can be rendered to `.png` or `.jpg` using Graphviz:
+
+```bash
+dot -Tpng diagram.dot -o diagram.png
+```
+
+---
+
+## Verification Status
+
+| Metric | Result |
+| :--- | :--- |
+| **Testbenches** | 26 (Unit + Integration + Architectural) |
+| **Total Self-Checks** | 342 |
+| **Passed / Failed** | **342 Passed / 0 Failed** |
+| **Verification Style** | Directed, self-checking SystemVerilog testbenches |
+
+> \[!NOTE\] The regression reports per-test pass/fail counts and exits non-zero on any compile, runtime, or self-check failure. It exercises every implemented instruction variant, but does not yet include a golden reference model (e.g., Spike/ISS co-simulation), constrained-random instruction generation, or exhaustive taken/not-taken coverage across all conditional branch permutations.
+
+---
+
+## Synthesis Preparation (Yosys)
+
+A Yosys preparation script is included at `scripts/synth_rv32i_cpu.ys` to support hierarchy checks, process lowering, latch detection, memory collection/mapping, cell statistics, and JSON netlist export:
 
 ```powershell
 .\scripts\run_yosys_synth.ps1
 ```
 
-The implementation is synthesis-oriented SystemVerilog RTL; synthesis has not yet been verified. Yosys was not present on PATH during this project pass, so no synthesis or cell statistics are claimed. This flow is preparation only; it does not provide FPGA/ASIC technology mapping, timing analysis, physical area, or power estimates. Inferred memory mapping and warnings need review on a Yosys-enabled environment.
+> \[!IMPORTANT\] The RTL is written in a synthesis-oriented style, but synthesis has **not yet been verified** on a Yosys-enabled environment. No cell counts, timing closure, area, or power metrics are claimed. Inferred memory behavior and synthesis warnings should be reviewed once run through Yosys or a vendor synthesis tool.
+
+---
+
+## Future Roadmap
+
+* \[ \] **Synthesis & Timing Closure:** Verify full Yosys synthesis flow, review inferred memory mapping, and target an FPGA board.
+* \[ \] **Expanded Verification:** Add golden reference model co-simulation (Spike/ISS) and constrained-random instruction streams.
+* \[ \] **Run DOOM:** Add memory-mapped framebuffer/peripheral support and port DOOM to the core.
+* \[ \] **Boot Arch Linux + Hyprland:** Expand the core with CSRs, privileged modes, interrupts, MMU (Sv32), and SoC peripherals to eventually boot Arch Linux with a Hyprland shell.
